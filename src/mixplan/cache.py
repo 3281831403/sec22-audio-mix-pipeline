@@ -1,30 +1,28 @@
 """Bounded store for assembled request results.
 
-The key of an entry is the two things that decide how long a result list may be.
-When the store is full one resident is dropped so a burst of distinct requests
-cannot grow it without bound; picking the victim at random keeps admission
-unbiased when the popularity of requests shifts.
-
-Values are handed back exactly as they were stored.
+The key is the full request triple: bus, score floor and limit all change the
+answer, so any of them missing from the key would hand back the wrong list.
+Admission and eviction are deterministic insertion order (FIFO): when the
+store is at capacity a new entry first pushes the oldest resident out.  A zero
+capacity store never keeps anything, which makes the behaviour reproducible
+run after run instead of depending on random victim choice.
 """
 
 from __future__ import annotations
-
-import random
 
 
 class Cache:
     """A small key/value store with a bounded resident count."""
 
     def __init__(self, capacity=8):
-        self.capacity = int(capacity)
+        self.capacity = max(0, int(capacity))
         self._data = {}
         self.hits = 0
         self.misses = 0
 
     @staticmethod
     def key_of(spec):
-        return (spec["bus"], spec["limit"])
+        return (spec["bus"], spec["min_score"], spec["limit"])
 
     def get(self, spec):
         key = self.key_of(spec)
@@ -35,10 +33,15 @@ class Cache:
         return None
 
     def put(self, spec, value):
+        if self.capacity == 0:
+            return
         key = self.key_of(spec)
-        if key not in self._data and len(self._data) > self.capacity:
-            victims = sorted(self._data)
-            self._data.pop(random.choice(victims))
+        if key in self._data:
+            self._data[key] = value
+            return
+        while len(self._data) >= self.capacity:
+            oldest = next(iter(self._data))
+            del self._data[oldest]
         self._data[key] = value
 
     def stats(self):
